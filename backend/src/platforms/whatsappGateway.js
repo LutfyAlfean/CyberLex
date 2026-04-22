@@ -1,4 +1,3 @@
-
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function normalizeTarget(target) {
@@ -8,14 +7,50 @@ function normalizeTarget(target) {
     return `${value.replace(/\D/g, '')}@c.us`;
 }
 
+function mapWhatsAppAction(actionId) {
+    const normalized = String(actionId || '').replace(/^cx:/, '').trim();
+    const mapping = {
+        menu: '!menu',
+        ping: '!ping',
+        sysinfo: '!sysinfo',
+        cekstatus: '!cekstatus',
+        rekap: '!rekap'
+    };
+    return mapping[normalized] || '!menu';
+}
+
+function getWhatsAppCommandText(msg) {
+    const actionId = msg?.selectedButtonId || msg?.selectedRowId || msg?.selectedId || '';
+    if (actionId) {
+        return mapWhatsAppAction(actionId);
+    }
+    return (msg?.body || '').trim();
+}
+
+function buildFallbackMenuText(menu) {
+    const lines = [menu.text || 'Panel cepat CyberLex'];
+    for (const row of menu.buttons || []) {
+        for (const button of row) {
+            lines.push(`• ${button.text} → ketik ${mapWhatsAppAction(button.id)}`);
+        }
+    }
+    return lines.join('\n');
+}
+
 function loadWhatsAppDeps() {
     try {
         const qrcode = require('qrcode-terminal');
-        const { Client, LocalAuth } = require('whatsapp-web.js');
-        return { qrcode, Client, LocalAuth };
+        const wa = require('whatsapp-web.js');
+        return {
+            qrcode,
+            Client: wa.Client,
+            LocalAuth: wa.LocalAuth,
+            Buttons: wa.Buttons,
+            List: wa.List
+        };
     } catch (error) {
         throw new Error(
-            'Dependency WhatsApp belum terpasang. Jalankan installer dan pilih integrasi WhatsApp, atau install ulang backend tanpa --omit=optional.'
+            'Dependency WhatsApp belum terpasang. Jalankan installer dan aktifkan WhatsApp, atau install ulang backend tanpa --omit=optional.'
         );
     }
 }
@@ -23,6 +58,7 @@ function loadWhatsAppDeps() {
 function createWhatsAppGateway({ appName, logger }) {
     let client = null;
     let ready = false;
+    let Buttons = null;
 
     return {
         platform: 'whatsapp',
@@ -34,7 +70,9 @@ function createWhatsAppGateway({ appName, logger }) {
             return ready;
         },
         async start({ onReady, onMessage, onDisconnect }) {
-            const { qrcode, Client, LocalAuth } = loadWhatsAppDeps();
+            const loaded = loadWhatsAppDeps();
+            const { qrcode, Client, LocalAuth } = loaded;
+            Buttons = loaded.Buttons || null;
             const puppeteerOptions = {
                 headless: true,
                 handleSIGINT: false,
@@ -83,10 +121,10 @@ function createWhatsAppGateway({ appName, logger }) {
             });
 
             client.on('message', async (msg) => {
-                const text = msg.body ? msg.body.trim() : '';
+                const text = getWhatsAppCommandText(msg);
                 if (!text) return;
 
-                const senderId = msg.from.replace(/@c\.us$|@g\.us$/g, '');
+                const senderId = String((msg.author || msg.from || '').replace(/@c\.us$|@g\.us$/g, '')) || 'unknown';
                 logger.info(`[INBOX][whatsapp] Dari ${senderId}: ${text}`);
 
                 const context = {
@@ -95,7 +133,31 @@ function createWhatsAppGateway({ appName, logger }) {
                     chatId: msg.from,
                     rawText: text,
                     source: msg,
+                    supportsInteractiveMenu: true,
                     reply: async (responseText) => msg.reply(responseText),
+                    replyInteractiveMenu: async (menu) => {
+                        const fallbackText = buildFallbackMenuText(menu);
+                        if (!Buttons) {
+                            return client.sendMessage(msg.from, fallbackText);
+                        }
+
+                        try {
+                            const flatButtons = (menu.buttons || [])
+                                .flat()
+                                .slice(0, 3)
+                                .map((button) => ({ body: String(button.text || '').slice(0, 20), id: `cx:${button.id}` }));
+
+                            if (flatButtons.length === 0) {
+                                return client.sendMessage(msg.from, fallbackText);
+                            }
+
+                            const buttonPayload = new Buttons(menu.text, flatButtons, appName, 'CyberLex Quick Panel');
+                            return client.sendMessage(msg.from, buttonPayload);
+                        } catch (error) {
+                            logger.warn(`[WA] Gagal mengirim tombol interaktif, fallback ke teks: ${error.message}`);
+                            return client.sendMessage(msg.from, fallbackText);
+                        }
+                    },
                     indicateProcessing: async (ms = 1200) => {
                         try {
                             const chat = await msg.getChat();
@@ -147,3 +209,4 @@ function createWhatsAppGateway({ appName, logger }) {
 }
 
 module.exports = { createWhatsAppGateway };
+

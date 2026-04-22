@@ -113,6 +113,13 @@ confirm() {
   esac
 }
 
+is_true() {
+  case "$(echo "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|y|on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 choose_integration() {
   local choice
   echo "Pilih integrasi utama untuk instance ${APP_NAME}:"
@@ -183,7 +190,7 @@ apt_install() {
 install_system_packages() {
   apt-get update -y
   apt_install curl git unzip rsync build-essential psmisc lsof ufw nmap clamav ca-certificates gnupg
-  if [ "$INTEGRATION_PLATFORM" = "whatsapp" ]; then
+  if is_true "${ENABLE_WHATSAPP:-false}" || [ "$INTEGRATION_PLATFORM" = "whatsapp" ]; then
     apt_install libnss3 libxss1 libasound2 libatk-bridge2.0-0 libgtk-3-0 libgbm1 libnss3-dev libgdk-pixbuf2.0-0 libffi-dev libappindicator3-1 fonts-liberation xdg-utils
   fi
 }
@@ -224,7 +231,7 @@ install_docker_if_needed() {
 
 prepare_whatsapp_browser() {
   CHROME_BIN=""
-  [ "$INTEGRATION_PLATFORM" = "whatsapp" ] || return 0
+  is_true "${ENABLE_WHATSAPP:-false}" || [ "$INTEGRATION_PLATFORM" = "whatsapp" ] || return 0
 
   for bin in chromium chromium-browser google-chrome-stable google-chrome; do
     if command -v "$bin" >/dev/null 2>&1; then
@@ -290,6 +297,10 @@ collect_configuration() {
   GEMINI_API_KEYS="$(prompt_default 'Gemini API Keys (pisahkan koma jika lebih dari satu)' '')"
   ENABLE_FIREBASE="$(prompt_default 'Aktifkan Firebase? (true/false)' 'false')"
 
+  ENABLE_WHATSAPP="false"
+  ENABLE_TELEGRAM="false"
+  ENABLE_DISCORD="false"
+
   ADMIN_NUMBER=""
   TELEGRAM_BOT_TOKEN=""
   TELEGRAM_CHAT_ID=""
@@ -300,21 +311,39 @@ collect_configuration() {
   DISCORD_ADMIN_ID=""
 
   case "$INTEGRATION_PLATFORM" in
-    whatsapp)
-      ADMIN_NUMBER="$(prompt_default 'Nomor admin WhatsApp (628xxx tanpa +)' '6281234567890')"
-      ;;
-    telegram)
-      TELEGRAM_BOT_TOKEN="$(prompt_secret_default 'Telegram Bot Token' 'isi_token_telegram')"
-      TELEGRAM_CHAT_ID="$(prompt_default 'Telegram Chat ID' 'isi_chat_id')"
-      TELEGRAM_ADMIN_ID="$(prompt_default 'Telegram Admin ID' 'isi_admin_id')"
-      ;;
-    discord)
-      DISCORD_BOT_TOKEN="$(prompt_secret_default 'Discord Bot Token' 'isi_token_discord')"
-      DISCORD_CHANNEL_ID="$(prompt_default 'Discord Channel ID' 'isi_channel_id')"
-      DISCORD_GUILD_ID="$(prompt_default 'Discord Guild ID' 'isi_guild_id')"
-      DISCORD_ADMIN_ID="$(prompt_default 'Discord Admin ID' 'isi_admin_id')"
-      ;;
+    whatsapp) ENABLE_WHATSAPP="true" ;;
+    telegram) ENABLE_TELEGRAM="true" ;;
+    discord) ENABLE_DISCORD="true" ;;
   esac
+
+  echo
+  info "Aktifkan gateway tambahan bila diperlukan. Enter = default."
+  if [ "$INTEGRATION_PLATFORM" != "whatsapp" ] && confirm "Aktifkan WhatsApp juga?" "N"; then
+    ENABLE_WHATSAPP="true"
+  fi
+  if [ "$INTEGRATION_PLATFORM" != "telegram" ] && confirm "Aktifkan Telegram juga?" "N"; then
+    ENABLE_TELEGRAM="true"
+  fi
+  if [ "$INTEGRATION_PLATFORM" != "discord" ] && confirm "Aktifkan Discord juga?" "N"; then
+    ENABLE_DISCORD="true"
+  fi
+
+  if is_true "$ENABLE_WHATSAPP"; then
+    ADMIN_NUMBER="$(prompt_default 'Nomor admin WhatsApp (628xxx tanpa +)' '6281234567890')"
+  fi
+
+  if is_true "$ENABLE_TELEGRAM"; then
+    TELEGRAM_BOT_TOKEN="$(prompt_secret_default 'Telegram Bot Token' 'isi_token_telegram')"
+    TELEGRAM_CHAT_ID="$(prompt_default 'Telegram Chat ID' 'isi_chat_id')"
+    TELEGRAM_ADMIN_ID="$(prompt_default 'Telegram Admin ID' 'isi_admin_id')"
+  fi
+
+  if is_true "$ENABLE_DISCORD"; then
+    DISCORD_BOT_TOKEN="$(prompt_secret_default 'Discord Bot Token' 'isi_token_discord')"
+    DISCORD_CHANNEL_ID="$(prompt_default 'Discord Channel ID' 'isi_channel_id')"
+    DISCORD_GUILD_ID="$(prompt_default 'Discord Guild ID' 'isi_guild_id')"
+    DISCORD_ADMIN_ID="$(prompt_default 'Discord Admin ID' 'isi_admin_id')"
+  fi
 }
 
 write_runtime_files() {
@@ -330,6 +359,9 @@ PROTECTED_DIR=${PROTECTED_DIR}
 BACKUP_DIR=${BACKUP_DIR}
 GEMINI_API_KEYS=${GEMINI_API_KEYS}
 ENABLE_FIREBASE=${ENABLE_FIREBASE}
+ENABLE_WHATSAPP=${ENABLE_WHATSAPP}
+ENABLE_TELEGRAM=${ENABLE_TELEGRAM}
+ENABLE_DISCORD=${ENABLE_DISCORD}
 WHATSAPP_SESSION_NAME=cyberlex-session
 PUPPETEER_EXECUTABLE_PATH=${CHROME_BIN}
 
@@ -366,8 +398,8 @@ install_dependencies() {
   npm config set audit false >/dev/null 2>&1 || true
   npm config set update-notifier false >/dev/null 2>&1 || true
 
-  if [ "$INTEGRATION_PLATFORM" = "whatsapp" ]; then
-    info "Mode WhatsApp: gateway WA akan diinstall. Ini butuh browser headless."
+  if is_true "$ENABLE_WHATSAPP" || [ "$INTEGRATION_PLATFORM" = "whatsapp" ]; then
+    info "Mode dengan WhatsApp aktif: gateway WA akan diinstall. Ini butuh browser headless."
     if [ -n "$CHROME_BIN" ]; then
       info "Menggunakan browser sistem ${CHROME_BIN}; download browser Puppeteer dilewati agar step ini lebih cepat."
       CI=true PUPPETEER_SKIP_DOWNLOAD=true PUPPETEER_EXECUTABLE_PATH="$CHROME_BIN" npm ci --omit=dev --no-audit --no-fund --progress=false
@@ -376,7 +408,7 @@ install_dependencies() {
       CI=true npm ci --omit=dev --no-audit --no-fund --progress=false
     fi
   else
-    info "Mode ${INTEGRATION_LABEL}: dependency WhatsApp, Chromium, dan optional package berat dilewati agar instalasi jauh lebih cepat."
+    info "Mode tanpa WhatsApp: dependency WhatsApp, Chromium, dan optional package berat dilewati agar instalasi jauh lebih cepat."
     CI=true PUPPETEER_SKIP_DOWNLOAD=true npm ci --omit=dev --omit=optional --no-audit --no-fund --progress=false
   fi
 }
@@ -531,7 +563,7 @@ print_summary() {
     systemd) warn "Monitoring: systemctl status ${APP_SLUG} | journalctl -u ${APP_SLUG} -f" ;;
     docker) warn "Monitoring: docker compose ps | docker compose logs -f" ;;
   esac
-  if [ "$INTEGRATION_PLATFORM" = "whatsapp" ]; then
+  if is_true "$ENABLE_WHATSAPP" || [ "$INTEGRATION_PLATFORM" = "whatsapp" ]; then
     warn "Untuk WhatsApp, buka log runtime dan scan QR yang muncul."
   fi
   if [ "$ENABLE_FIREBASE" != "true" ]; then

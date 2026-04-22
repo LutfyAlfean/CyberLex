@@ -10,24 +10,18 @@ const { startIPS } = require('./wa_features/logWatcher');
 const { startFIM } = require('./wa_features/autoRestore');
 const { handleHoneyTokenTrigger } = require('./wa_features/honeyToken');
 const { routeMessage } = require('./commandRouter');
-const { createGateway } = require('./platforms');
+const { createGatewayManager } = require('./platforms');
 
 const app = express();
 const APP_NAME = process.env.APP_NAME || 'CyberLex';
 const PORT = process.env.PORT || 3000;
-const INTEGRATION_PLATFORM = (process.env.INTEGRATION_PLATFORM || 'whatsapp').toLowerCase();
-const STATUS_LABEL = process.env.INTEGRATION_LABEL || INTEGRATION_PLATFORM;
 
 app.use(cors());
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
 app.use(wafMiddleware);
 
-const gateway = createGateway({
-    platform: INTEGRATION_PLATFORM,
-    appName: APP_NAME,
-    logger
-});
+const gateway = createGatewayManager({ appName: APP_NAME, logger });
 
 let backgroundModulesStarted = false;
 
@@ -38,7 +32,9 @@ async function bootBackgroundModules() {
     startIPS(gateway);
     startFIM(gateway);
 
-    const msg = `${APP_NAME} is ONLINE! Sistem pertahanan berlapis diaktifkan pada ${STATUS_LABEL}.`;
+    const enabled = gateway.getEnabledPlatforms();
+    const label = enabled.length > 0 ? enabled.join(', ') : 'standby';
+    const msg = `${APP_NAME} is ONLINE! Sistem pertahanan berlapis diaktifkan pada ${label}.`;
     console.log(`\n[+] ${msg}`);
     logger.info(msg);
 }
@@ -73,7 +69,7 @@ app.get('/assets/css/theme-dark-cache.css', async (req, res) => {
 app.use('/api', apiRoutes(gateway));
 
 app.listen(PORT, () => {
-    const startMsg = `${APP_NAME} API & WAF engine running on port ${PORT} [${STATUS_LABEL}]`;
+    const startMsg = `${APP_NAME} API & WAF engine running on port ${PORT}`;
     console.log(`\n[+] ${startMsg}`);
     logger.info(startMsg);
 });
@@ -81,18 +77,19 @@ app.listen(PORT, () => {
 (async () => {
     try {
         await gateway.start({
-            onReady: bootBackgroundModules,
-            onDisconnect: async (reason) => {
-                logger.warn(`[BOOT] Gateway ${STATUS_LABEL} terputus: ${reason}`);
+            onDisconnect: async (platform, reason) => {
+                logger.warn(`[BOOT] Gateway ${platform} terputus: ${reason}`);
             },
             onMessage: async (context) => routeMessage(context, {
                 appName: APP_NAME,
-                platformLabel: STATUS_LABEL,
+                platformLabel: context.platform || 'gateway',
                 port: PORT
             })
         });
     } catch (err) {
-        logger.error(`[FATAL] Gagal start ${STATUS_LABEL} gateway: ${err.message}`);
-        process.exit(1);
+        logger.error(`[FATAL] Gagal start gateway manager: ${err.message}`);
+    } finally {
+        await bootBackgroundModules();
     }
 })();
+
