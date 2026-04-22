@@ -1,0 +1,26 @@
+services:
+  cyberlex:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      args:
+        CYBERLEX_PLATFORM: ${CYBERLEX_PLATFORM:-all}
+    container_name: cyberlex
+    restart: unless-stopped
+    ports:
+      - "${CYBERLEX_PORT:-3008}:3008"
+    env_file:
+      - ./backend/.env
+    environment:
+      PORT: 3008
+      NODE_ENV: production
+    volumes:
+      - ./backend/logs:/app/logs
+      - ./backend/firebase-service-account.json:/app/firebase-service-account.json:ro
+      - ./backend/.wwebjs_auth:/app/.wwebjs_auth
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3008/api/status').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
